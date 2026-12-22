@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>تطبيق VR - 360° + نصين + خطوط بيضاء</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body { background: #05070d; color: #fff; font-family: Tahoma, sans-serif; overflow: hidden; width: 100vw; height: 100vh; }
+
+    #split-root { display: flex; width: 100vw; height: 100vh; }
+    #pane-vr { position: relative; flex: 1; height: 100%; overflow: hidden; border-left: 2px solid #00e5ff; }
+    #pane-cam { position: relative; flex: 1; height: 100%; overflow: hidden; background: #070b14; }
+
+    body.stereo-active #pane-cam { display: none; }
+    body.stereo-active #pane-vr { flex: 1 1 100%; border-left: none; }
+
+    #three-canvas { width: 100%; height: 100%; display: block; }
+    #webcam, #hand-canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+
+    #cam-fallback {
+      position: relative; z-index: 5; height: 100%; padding: 18px;
+      display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px;
+      text-align: center; background: rgba(6, 11, 24, 0.85);
+    }
+
+    #hand-cursor {
+      position: fixed; width: 24px; height: 24px; border: 3px solid #ffffff; border-radius: 50%;
+      transform: translate(-50%, -50%); pointer-events: none; z-index: 90; box-shadow: 0 0 12px #ffffff;
+    }
+    #hand-cursor.pinch { background: #ffffff; transform: translate(-50%, -50%) scale(0.7); }
+
+    #hud-top {
+      position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+      z-index: 80; background: rgba(0,0,0,0.75); border: 1px solid #00e5ff;
+      padding: 5px 14px; border-radius: 999px; font-size: 12px; white-space: nowrap;
+    }
+
+    #start-overlay {
+      position: fixed; inset: 0; z-index: 70;
+      display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 14px;
+      background: rgba(5, 10, 22, 0.55); backdrop-filter: blur(3px);
+    }
+    .btn {
+      background: rgba(10,20,40,0.9); color: #fff; border: 2px solid #00e5ff;
+      padding: 11px 22px; border-radius: 10px; cursor: pointer; font-size: 15px;
+    }
+    .btn:hover { background: #00e5ff; color: #000; font-weight: bold; }
+
+    #modes-menu { position: fixed; right: 12px; top: 50%; transform: translateY(-50%); z-index: 60; display: none; flex-direction: column; gap: 10px; }
+    #settings-modal { position: fixed; inset: 0; z-index: 85; display: none; justify-content: center; align-items: center; background: rgba(0,0,0,0.65); }
+    .modal-box { width: min(92vw, 380px); background: #0b1324; border: 2px solid #00e5ff; border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+    .row { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+    .q-btns { display: flex; gap: 6px; }
+    .q-btns button { flex: 1; padding: 7px; border: 1px solid #00e5ff; background: #12203b; color: #fff; border-radius: 7px; cursor: pointer; }
+    .q-btns button.active { background: #00e5ff; color: #000; font-weight: bold; }
+
+    #browser-box { position: fixed; top: 52px; left: 12px; width: min(46vw, 560px); height: 68vh; z-index: 55; display: none; flex-direction: column; background: #0d1629; border: 2px solid #00e5ff; border-radius: 12px; overflow: hidden; }
+    #browser-bar { display: flex; gap: 6px; padding: 8px; background: #070c17; }
+    #browser-bar input { flex: 1; padding: 7px 10px; border-radius: 7px; border: 1px solid #2b446e; background: #111c33; color: #fff; }
+    #browser-frame { flex: 1; border: none; background: #fff; }
+    #game-tools { position: fixed; top: 52px; left: 12px; z-index: 55; display: none; gap: 8px; }
+  </style>
+</head>
+<body>
+  <div id="hud-top">الحالة: بانتظار الدخول | تقسيم نصين مفعّل</div>
+  <div id="hand-cursor"></div>
+
+  <div id="split-root">
+    <div id="pane-vr"><canvas id="three-canvas"></canvas></div>
+    <div id="pane-cam">
+      <video id="webcam" autoplay playsinline muted></video>
+      <canvas id="hand-canvas"></canvas>
+      <div id="cam-fallback">
+        <div id="cam-msg">بانتظار تشغيل الكاميرا...</div>
+        <button class="btn" id="btn-retry-cam" style="padding:8px 16px;font-size:13px;">إعادة طلب الكاميرا</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="start-overlay">
+    <h2>عالم VR - 360°</h2>
+    <button class="btn" id="btn-enter">ادخل العالم</button>
+    <button class="btn" id="btn-settings">الإعدادات</button>
+  </div>
+
+  <div id="settings-modal">
+    <div class="modal-box">
+      <h3 style="color:#00e5ff;text-align:center;">الإعدادات</h3>
+      <div class="row"><label>السطوع: <span id="v-br">100</span>%</label><input id="s-br" type="range" min="0" max="100" value="100" /></div>
+      <div class="row"><label>الجودة:</label><div class="q-btns"><button data-q="low">ضعيف</button><button data-q="medium" class="active">متوسط</button><button data-q="high">قوي</button></div></div>
+      <div class="row"><label>FOV: <span id="v-fov">75</span>°</label><input id="s-fov" type="range" min="50" max="110" value="75" /></div>
+      <div class="row"><label>كبر العدسة: <span id="v-lens">1.00</span>x</label><input id="s-lens" type="range" min="0.8" max="1.5" step="0.05" value="1.0" /></div>
+      <div class="row"><label>المسافة بين اليمنى واليسرى: <span id="v-ipd">0.06</span></label><input id="s-ipd" type="range" min="0" max="0.16" step="0.01" value="0.06" /></div>
+      <label style="display:flex;justify-content:space-between;align-items:center;"><span>وضع عدستين (Stereo VR)</span><input id="s-stereo" type="checkbox" /></label>
+      <button class="btn" id="btn-close-settings">إغلاق</button>
+    </div>
+  </div>
+
+  <div id="modes-menu">
+    <button class="btn" id="m-browser">متصفح</button>
+    <button class="btn" id="m-game">لعب</button>
+    <button class="btn" id="m-cam">كاميرا</button>
+    <button class="btn" id="m-home" style="border-color:#ff5252;">رجوع</button>
+  </div>
+
+  <div id="browser-box">
+    <div id="browser-bar">
+      <input id="url-input" value="https://www.google.com/search?igu=1" />
+      <button class="btn" id="btn-go" style="padding:7px 12px;font-size:13px;">دخول</button>
+    </div>
+    <iframe id="browser-frame" src="https://www.google.com/search?igu=1"></iframe>
+  </div>
+
+  <div id="game-tools">
+    <button class="btn" id="btn-add-gun" style="padding:8px 14px;font-size:13px;">إضافة سلاح +</button>
+  </div>
+
+  <script>
+    const HAND_CONNECTIONS = [
+      [0,1],[1,2],[2,3],[3,4], [0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12], [9,13],[13,14],[14,15],[15,16],
+      [13,17],[17,18],[18,19],[19,20], [0,17]
+    ];
+
+    const paneVr = document.getElementById("pane-vr");
+    const canvas = document.getElementById("three-canvas");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, 1, 0.1, 1000);
+    camera.position.set(0, 1.6, 3);
+    const camL = new THREE.PerspectiveCamera(75, 1, 0.1, 1000);
+    const camR = new THREE.PerspectiveCamera(75, 1, 0.1, 1000);
+
+    const domeCanvas = document.createElement("canvas");
+    domeCanvas.width = 512; domeCanvas.height = 256;
+    const dctx = domeCanvas.getContext("2d");
+    const grad = dctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, "#050b1f"); grad.addColorStop(0.5, "#11305c"); grad.addColorStop(1, "#09111e");
+    dctx.fillStyle = grad; dctx.fillRect(0, 0, 512, 256);
+    scene.add(new THREE.Mesh(new THREE.SphereGeometry(120, 32, 24), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(domeCanvas), side: THREE.BackSide })));
+    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+    scene.add(new THREE.GridHelper(40, 40, 0x00e5ff, 0x22385c));
+
+    let yaw = 0, pitch = 0, gyroEnabled = false;
+    window.addEventListener("deviceorientation", (e) => {
+      if (!gyroEnabled || e.alpha == null) return;
+      yaw = THREE.MathUtils.degToRad(e.alpha);
+      pitch = THREE.MathUtils.degToRad((e.beta || 90) - 90) * 0.5;
+    });
+
+    let drag = false, lx = 0, ly = 0;
+    canvas.addEventListener("pointerdown", e => { drag = true; lx = e.clientX; ly = e.clientY; });
+    window.addEventListener("pointerup", () => drag = false);
+    window.addEventListener("pointermove", e => {
+      if (!drag) return;
+      yaw -= (e.clientX - lx) * 0.006;
+      pitch = Math.max(-1.2, Math.min(1.2, pitch - (e.clientY - ly) * 0.006));
+      lx = e.clientX; ly = e.clientY;
+    });
+
+    const guns = [], bullets = [];
+    let heldGun = null, lastShot = 0, mode = "home";
+    function addGun(x = 0, y = 2.4, z = 0) {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.2, 0.8), new THREE.MeshStandardMaterial({ color: 0x546e7a, metalness: 0.7 }));
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 10), new THREE.MeshStandardMaterial({ color: 0xb0bec5 }));
+      barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.04, -0.5);
+      g.add(body, barrel); g.position.set(x, y, z);
+      g.userData = { vel: new THREE.Vector3(), rot: new THREE.Vector3(2, 1.5, 1), held: false };
+      scene.add(g); guns.push(g);
+    }
+
+    const hud = document.getElementById("hud-top");
+    const setMode = (m) => {
+      mode = m;
+      document.getElementById("browser-box").style.display = m === "browser" ? "flex" : "none";
+      document.getElementById("game-tools").style.display = m === "game" ? "flex" : "none";
+      if (m === "game" && guns.length === 0) addGun(0, 2.3, 0);
+      hud.textContent = `الوضع: ${m} | تقسيم نصين + تتبع يدين`;
+    };
+
+    document.getElementById("btn-enter").onclick = async () => {
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+        try { await DeviceOrientationEvent.requestPermission(); } catch {}
+      }
+      gyroEnabled = true;
+      document.getElementById("start-overlay").style.display = "none";
+      document.getElementById("modes-menu").style.display = "flex";
+      setMode("game");
+      initHands(true);
+    };
+    document.getElementById("btn-settings").onclick = () => document.getElementById("settings-modal").style.display = "flex";
+    document.getElementById("btn-close-settings").onclick = () => document.getElementById("settings-modal").style.display = "none";
+    document.getElementById("m-browser").onclick = () => setMode("browser");
+    document.getElementById("m-game").onclick = () => setMode("game");
+    document.getElementById("m-cam").onclick = () => setMode("camera");
+    document.getElementById("m-home").onclick = () => { document.getElementById("modes-menu").style.display = "none"; document.getElementById("start-overlay").style.display = "flex"; setMode("home"); };
+    document.getElementById("btn-add-gun").onclick = () => addGun((Math.random() - 0.5) * 3, 2.8, (Math.random() - 0.5) * 2);
+    document.getElementById("btn-go").onclick = () => {
+      let u = document.getElementById("url-input").value.trim();
+      if (!u.startsWith("http")) u = "https://" + u;
+      document.getElementById("browser-frame").src = u;
+    };
+
+    let ipd = 0.06, stereo = false;
+    document.getElementById("s-br").oninput = e => { document.getElementById("v-br").textContent = e.target.value; paneVr.style.filter = `brightness(${e.target.value}%)`; };
+    document.getElementById("s-fov").oninput = e => { document.getElementById("v-fov").textContent = e.target.value; camera.fov = camL.fov = camR.fov = +e.target.value; camera.updateProjectionMatrix(); };
+    document.getElementById("s-lens").oninput = e => { document.getElementById("v-lens").textContent = (+e.target.value).toFixed(2); canvas.style.transform = `scale(${e.target.value})`; };
+    document.getElementById("s-ipd").oninput = e => { document.getElementById("v-ipd").textContent = (+e.target.value).toFixed(2); ipd = +e.target.value; };
+    document.getElementById("s-stereo").onchange = e => { stereo = e.target.checked; document.body.classList.toggle("stereo-active", stereo); resize(); };
+    document.querySelectorAll(".q-btns button").forEach(b => b.onclick = () => {
+      document.querySelectorAll(".q-btns button").forEach(x => x.classList.remove("active")); b.classList.add("active");
+      renderer.setPixelRatio(b.dataset.q === "low" ? 0.7 : b.dataset.q === "high" ? Math.min(devicePixelRatio, 2) : 1.2);
+    });
+
+    // إصلاح الكاميرا + رسم الأصابع بخطوط بيضاء
+    let handsInstance = null, camStream = null, prevPinch = false, rafCam = 0;
+    const cursor = document.getElementById("hand-cursor");
+    const camFallback = document.getElementById("cam-fallback");
+    const camMsg = document.getElementById("cam-msg");
+
+    function drawWhiteSkeleton(ctx, lm, w, h) {
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      HAND_CONNECTIONS.forEach(([a, b]) => {
+        ctx.beginPath();
+        ctx.moveTo(lm[a].x * w, lm[a].y * h);
+        ctx.lineTo(lm[b].x * w, lm[b].y * h);
+        ctx.stroke();
+      });
+      ctx.fillStyle = "#ffffff";
+      lm.forEach(p => {
+        ctx.beginPath();
+        ctx.arc(p.x * w, p.y * h, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    async function initHands(force = false) {
+      const vid = document.getElementById("webcam");
+      const hc = document.getElementById("hand-canvas");
+      const ctx = hc.getContext("2d");
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        camFallback.style.display = "flex";
+        camMsg.textContent = "المتصفح/WebView لا يدعم getUserMedia.";
+        return;
+      }
+
+      try {
+        if (force && camStream) camStream.getTracks().forEach(t => t.stop());
+        camStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "user" }, width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+        vid.srcObject = camStream;
+        await vid.play();
+        camFallback.style.display = "none";
+
+        if (!handsInstance) {
+          handsInstance = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+          handsInstance.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+          handsInstance.onResults(res => {
+            hc.width = vid.videoWidth || 640; hc.height = vid.videoHeight || 480;
+            ctx.clearRect(0, 0, hc.width, hc.height);
+            if (!res.multiHandLandmarks?.length) {
+              if (heldGun) { heldGun.userData.held = false; heldGun = null; }
+              return;
+            }
+            res.multiHandLandmarks.forEach((lm, idx) => {
+              drawWhiteSkeleton(ctx, lm, hc.width, hc.height);
+              if (idx === 0) {
+                const x = (1 - lm[8].x) * innerWidth, y = lm[8].y * innerHeight;
+                cursor.style.left = x + "px"; cursor.style.top = y + "px";
+                const pinch = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.055;
+                cursor.classList.toggle("pinch", pinch);
+                if (pinch && !prevPinch) document.elementFromPoint(x, y)?.click?.();
+                prevPinch = pinch;
+                if (mode === "game") {
+                  const iUp = lm[8].y < lm[6].y, mUp = lm[12].y < lm[10].y, rUp = lm[16].y < lm[14].y, pUp = lm[20].y < lm[18].y;
+                  const fist = !iUp && !mUp && !rUp && !pUp, shoot = iUp && !mUp && !rUp && !pUp;
+                  if ((fist || shoot) && guns.length) {
+                    heldGun = guns[guns.length - 1]; heldGun.userData.held = true;
+                    heldGun.position.set((0.5 - lm[9].x) * 3, 1.3 + (0.5 - lm[9].y) * 2, 1.4);
+                    heldGun.rotation.set(pitch, yaw, 0);
+                    if (shoot && performance.now() - lastShot > 220) {
+                      lastShot = performance.now();
+                      const b = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffd740 }));
+                      const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(heldGun.quaternion).normalize();
+                      b.position.copy(heldGun.position).addScaledVector(dir, 0.7);
+                      b.userData = { dir, life: 2 }; scene.add(b); bullets.push(b);
+                    }
+                  } else if (heldGun) { heldGun.userData.held = false; heldGun = null; }
+                }
+              }
+            });
+          });
+        }
+
+        cancelAnimationFrame(rafCam);
+        const pump = async () => {
+          if (vid.readyState >= 2) {
+            try { await handsInstance.send({ image: vid }); } catch {}
+          }
+          rafCam = requestAnimationFrame(pump);
+        };
+        pump();
+      } catch (err) {
+        camFallback.style.display = "flex";
+        camMsg.textContent = `تعذر فتح الكاميرا (${err?.name || "Error"}). افتحه على HTTPS أو فعّل onPermissionRequest في الـ APK.`;
+        hud.textContent = "الكاميرا مرفوضة من WebView/المتصفح";
+      }
+    }
+    document.getElementById("btn-retry-cam").onclick = () => initHands(true);
+
+    function resize() {
+      const w = paneVr.clientWidth, h = paneVr.clientHeight;
+      renderer.setSize(w, h);
+      camera.aspect = stereo ? (w / 2) / h : w / h;
+      camera.updateProjectionMatrix();
+    }
+    window.addEventListener("resize", resize); resize();
+
+    const clock = new THREE.Clock();
+    (function loop() {
+      requestAnimationFrame(loop);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      camera.rotation.order = "YXZ"; camera.rotation.y = yaw; camera.rotation.x = pitch;
+      guns.forEach(g => {
+        if (!g.userData.held) {
+          g.userData.vel.y -= 9.8 * dt; g.position.addScaledVector(g.userData.vel, dt);
+          if (g.position.y <= 0.2) { g.position.y = 0.2; g.userData.vel.y *= -0.35; g.userData.rot.multiplyScalar(0.75); }
+          else { g.rotation.x += g.userData.rot.x * dt; g.rotation.y += g.userData.rot.y * dt; }
+        }
+      });
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        const b = bullets[i]; b.position.addScaledVector(b.userData.dir, 22 * dt); b.userData.life -= dt;
+        if (b.userData.life <= 0) { scene.remove(b); bullets.splice(i, 1); }
+      }
+      const w = paneVr.clientWidth, h = paneVr.clientHeight;
+      if (stereo) {
+        renderer.setScissorTest(true);
+        camL.fov = camR.fov = camera.fov; camL.aspect = camR.aspect = (w / 2) / h; camL.updateProjectionMatrix(); camR.updateProjectionMatrix();
+        camL.position.copy(camera.position).add(new THREE.Vector3(-ipd / 2, 0, 0).applyQuaternion(camera.quaternion)); camL.quaternion.copy(camera.quaternion);
+        renderer.setViewport(0, 0, w / 2, h); renderer.setScissor(0, 0, w / 2, h); renderer.render(scene, camL);
+        camR.position.copy(camera.position).add(new THREE.Vector3(ipd / 2, 0, 0).applyQuaternion(camera.quaternion)); camR.quaternion.copy(camera.quaternion);
+        renderer.setViewport(w / 2, 0, w / 2, h); renderer.setScissor(w / 2, 0, w / 2, h); renderer.render(scene, camR);
+        renderer.setScissorTest(false);
+      } else {
+        renderer.setViewport(0, 0, w, h); renderer.render(scene, camera);
+      }
+    })();
+  </script>
+</body>
+</html>
